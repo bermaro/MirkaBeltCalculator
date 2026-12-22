@@ -10,7 +10,15 @@ use MirkaBeltCalculator\Configs\PluginConfig;
 use MirkaBeltCalculator\Services\WarenkorbLeser;
 
 /**
- * OrderRenameListener (v1.6.11)
+ * OrderRenameListener (v1.6.12)
+ *
+ * NEU v1.6.12 (22.12.2026): LOGBUCH JE AUFTRAG ([MIRKA-LOGBUCH])
+ *   Zu JEDEM Auftrag mit Konfigurator-Band steht jetzt dauerhaft im
+ *   Plenty-Log, womit das Plugin gearbeitet hat (jeder Sitzungs-Zettel im
+ *   Original) und was herauskam (jede Position mit allen Werten und der
+ *   Quelle). Bisher wurde das Ergebnis bei fehlerfreien Auftraegen nur auf
+ *   Stufe "info" geschrieben, und die speichert Plenty normalerweise nicht.
+ *   Es kommen NUR Logzeilen dazu, an der Zuordnung aendert sich nichts.
  *
  * NEU v1.6.11 (22.12.2026): BANDDATEN DIREKT AUS DEM WARENKORB
  *   Vor dem Sitzungs-Zettel wird jetzt der Warenkorb selbst gelesen
@@ -593,8 +601,16 @@ class OrderRenameListener
             // NEU v1.6.11: Davor den Warenkorb selbst fragen. Nur was danach
             // noch leer ist, fuellt der Zettel. Der Zettel laeuft trotzdem
             // immer mit: er kennt die Verpackungseinheit und wird aufgeraeumt.
+            // NEU v1.6.12: Logbuch - vorher die Eingangsdaten festhalten und
+            // nach jeder Stufe merken, woher eine Position ihre Werte hat.
+            $this->logbuchZettel($auftragsId);
+            $quellen = [];
+            $this->merkeQuelle($config, $hauptPositionen, $werte, $quellen, 'direkt am Auftrag');
             $this->uebernehmeWerteAusWarenkorb($config, $hauptPositionen, $werte);
+            $this->merkeQuelle($config, $hauptPositionen, $werte, $quellen, 'Warenkorb');
             $this->uebernehmeZettelWerteRueckfall($config, $hauptPositionen, $werte);
+            $this->merkeQuelle($config, $hauptPositionen, $werte, $quellen, 'Zettel');
+            $this->logbuchErgebnis($config, $auftragsId, $hauptPositionen, $werte, $quellen);
 
             // Bilanz nach ALLEN Quellen (direkt + Rueckfall).
             $unvollstaendig = 0;
@@ -1739,6 +1755,76 @@ class OrderRenameListener
             // Darf den Auftrag NIEMALS stoeren - danach kommt der Zettel-Weg.
             $this->wichtig('[MIRKA-PROBLEM] Warenkorb-Weg fehlgeschlagen, der '
                 . 'Sitzungs-Zettel entscheidet: ' . $fehler->getMessage());
+        }
+    }
+
+    /**
+     * NEU v1.6.12: Schreibt jeden Sitzungs-Zettel im Original (JSON) ins Log,
+     * BEVOR er verarbeitet und aufgeraeumt wird. Damit laesst sich ein
+     * Fehlerfall spaeter mit genau denselben Daten nachstellen. Eine Zeile je
+     * Zettel, damit nichts abgeschnitten wird. Rein lesend.
+     */
+    private function logbuchZettel($auftragsId)
+    {
+        try {
+            $liste  = $this->leseZettelListe();
+            $anzahl = count($liste);
+            $this->wichtig('[MIRKA-LOGBUCH] Auftrag ' . (int) $auftragsId
+                . ' | START (keine Fehlermeldung) | Plugin 1.6.12 | Zettel in der Sitzung=' . $anzahl);
+            $nr = 0;
+            foreach ($liste as $zettel) {
+                $nr++;
+                $this->wichtig('[MIRKA-LOGBUCH] Auftrag ' . (int) $auftragsId
+                    . ' | Zettel ' . $nr . '/' . $anzahl . ' | ' . json_encode($zettel));
+            }
+        } catch (\Throwable $egal) {
+            // Das Logbuch darf den Auftrag NIEMALS stoeren.
+        }
+    }
+
+    /**
+     * NEU v1.6.12: Merkt sich je Position die Stufe, nach der erstmals alle
+     * sechs Werte da waren.
+     */
+    private function merkeQuelle($config, $hauptPositionen, $werte, &$quellen, $name)
+    {
+        try {
+            foreach ($hauptPositionen as $hId => $egal) {
+                if (!isset($quellen[$hId])
+                    && $this->hatAlleSechsWerte($config, isset($werte[$hId]) ? $werte[$hId] : [])) {
+                    $quellen[$hId] = $name;
+                }
+            }
+        } catch (\Throwable $egal) {
+            // Nur fuers Logbuch - Fehler ignorieren.
+        }
+    }
+
+    /**
+     * NEU v1.6.12: Schreibt das Ergebnis je Position ins Log: Menge, Preis,
+     * alle sechs Werte und die Quelle. Immer, auch bei fehlerfreien
+     * Auftraegen. Rein lesend.
+     */
+    private function logbuchErgebnis($config, $auftragsId, $hauptPositionen, $werte, $quellen)
+    {
+        try {
+            foreach ($hauptPositionen as $hId => $position) {
+                $w     = isset($werte[$hId]) ? $werte[$hId] : [];
+                $preis = $this->leseBruttoEinzelpreis($position);
+                $this->wichtig('[MIRKA-LOGBUCH] Auftrag ' . (int) $auftragsId
+                    . ' | ERGEBNIS Position ' . (int) $hId
+                    . ' | Quelle=' . (isset($quellen[$hId]) ? $quellen[$hId] : 'KEINE (unvollstaendig)')
+                    . ' | Menge=' . (float) $position->quantity
+                    . ' | Preis(brutto)=' . ($preis === null ? '?' : $preis)
+                    . ' | Mirka-Nr=' . $this->holeWert($w, $config->getPropertyIdMirkaCode())
+                    . ' | Qualitaet=' . $this->holeWert($w, $config->getPropertyIdSchleifmittel())
+                    . ' | Koernung=' . $this->holeWert($w, $config->getPropertyIdKoernung())
+                    . ' | Verbindung=' . $this->holeWert($w, $config->getPropertyIdVerbindung())
+                    . ' | Breite=' . $this->holeWert($w, $config->getPropertyIdBreite())
+                    . ' | Laenge=' . $this->holeWert($w, $config->getPropertyIdLaenge()));
+            }
+        } catch (\Throwable $egal) {
+            // Das Logbuch darf den Auftrag NIEMALS stoeren.
         }
     }
 

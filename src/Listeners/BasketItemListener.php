@@ -11,8 +11,10 @@ use MirkaBeltCalculator\Services\PriceCalculationService;
 use MirkaBeltCalculator\Services\WarenkorbLeser;
 
 /**
- * BasketItemListener (v1.6.11)
+ * BasketItemListener (v1.6.12)
  *
+ * v1.6.12 (22.12.2026): In dieser Datei NUR die BUILD-Kennung auf 1.6.12.
+ *   Das neue Logbuch je Auftrag steckt im OrderRenameListener.
  * v1.6.11 (22.12.2026): Nach dem Zulegen wird der Warenkorb mit allen
  *   Baendern und Werten ins Log geschrieben ([MIRKA-KORB]). Rein lesend.
  * v1.6.10 (22.12.2026): Der Sitzungs-Zettel merkt sich zusaetzlich die
@@ -359,7 +361,7 @@ class BasketItemListener
             // Webhook-404 hat mehrfach alten Code laufen lassen). KEIN Fehler.
             $this->getLogger(self::LOG_KENNUNG)->info(
                 'MirkaBeltCalculator::mirka.build',
-                ['text' => '[MIRKA-BUILD] Version 1.6.11 | Banddaten direkt aus dem Warenkorb + Entfernte Baender werden markiert + Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
+                ['text' => '[MIRKA-BUILD] Version 1.6.12 | Logbuch je Auftrag + Banddaten direkt aus dem Warenkorb + Entfernte Baender werden markiert + Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
                 . ' - dies ist KEINE Fehlermeldung.']
             );
 
