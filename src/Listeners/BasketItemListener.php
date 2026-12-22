@@ -10,8 +10,13 @@ use MirkaBeltCalculator\Configs\PluginConfig;
 use MirkaBeltCalculator\Services\PriceCalculationService;
 
 /**
- * BasketItemListener (v1.6.6 - Verpackungseinheit auf dem Zettel)
+ * BasketItemListener (v1.6.10)
  *
+ * v1.6.10 (22.12.2026): Der Sitzungs-Zettel merkt sich zusaetzlich die
+ *   Warenkorb-Positionsnummer (basketItemId). Damit kann der neue
+ *   BasketItemRemoveListener den Zettel markieren, wenn der Kunde das Band
+ *   wieder aus dem Warenkorb nimmt (Anlass: Auftrag 332849). Bei mehr als
+ *   10 Zetteln fallen zuerst die als entfernt markierten weg.
  * v1.6.9 (27.10.2026): MIRKA-ANTWORT IST MASSGEBLICH.
  *   - Mirka-Nr. sowie Breite/Laenge auf dem Sitzungs-Zettel kommen jetzt aus
  *     der Mirka-Antwort (Nummer + Produktname), nicht mehr aus der Eingabe.
@@ -351,7 +356,7 @@ class BasketItemListener
             // Webhook-404 hat mehrfach alten Code laufen lassen). KEIN Fehler.
             $this->getLogger(self::LOG_KENNUNG)->info(
                 'MirkaBeltCalculator::mirka.build',
-                ['text' => '[MIRKA-BUILD] Version 1.6.9 | Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
+                ['text' => '[MIRKA-BUILD] Version 1.6.10 | Entfernte Baender werden markiert + Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
                 . ' - dies ist KEINE Fehlermeldung.']
             );
 
@@ -480,7 +485,8 @@ class BasketItemListener
                 $stueckProPack = (isset($result['stueckProPack']) && (int) $result['stueckProPack'] > 0)
                     ? (int) $result['stueckProPack'] : 0;
                 // NEU v1.6.9: Mirka-Antwort (Nummer + echte Masse) mitgeben.
-                $this->merkeKonfigurationFuerRename($orderProperties, (float) $result['verkaufspreis'], $stueckProPack, $result);
+                $this->merkeKonfigurationFuerRename($orderProperties, (float) $result['verkaufspreis'], $stueckProPack, $result,
+                    (int) $this->feldBasketItemId($basketItem)); // NEU v1.6.10
             } catch (\Throwable $egal) {
                 $this->getLogger(self::LOG_KENNUNG)->error(
                     '[MIRKA-PROBLEM] Zettel konnte nicht gespeichert werden | Grund='
@@ -1056,7 +1062,7 @@ class BasketItemListener
      * Warenkorb funktionieren. Nur die letzten 10 Eintraege werden
      * behalten (Speicher-Hygiene).
      */
-    private function merkeKonfigurationFuerRename(array $orderProperties, $preis, $stueckProPack = 0, $mirka = [])
+    private function merkeKonfigurationFuerRename(array $orderProperties, $preis, $stueckProPack = 0, $mirka = [], $basketItemId = 0)
     {
         /** @var FrontendSessionStorageFactoryContract $sessionFactory */
         $sessionFactory = pluginApp(FrontendSessionStorageFactoryContract::class);
@@ -1078,6 +1084,9 @@ class BasketItemListener
             'werte' => [],
             // NEU v1.6.6: Verpackungseinheit (0 = unbekannt)
             'stueckProPack' => (int) $stueckProPack,
+            // NEU v1.6.10: Warenkorb-Positionsnummer (0 = nicht lesbar).
+            // Darueber findet der BasketItemRemoveListener den Zettel wieder.
+            'basketItemId'  => (int) $basketItemId,
         ];
         foreach ($orderProperties as $prop) {
             $propertyId = (int) $this->getPropertyId($prop);
@@ -1146,6 +1155,20 @@ class BasketItemListener
         // konfigurierten Baendern faellt der aelteste Zettel weg; die
         // betroffene Position wird dann vom 6/6-Guard als unvollstaendig
         // gemeldet (fail-safe, kein stiller Fehler).
+        // NEU v1.6.10: Zuerst die aeltesten Zettel weglassen, deren Band der
+        // Kunde bereits aus dem Warenkorb genommen hat.
+        if (count($liste) > 10) {
+            $zuViel  = count($liste) - 10;
+            $behalten = [];
+            foreach ($liste as $z) {
+                if ($zuViel > 0 && is_array($z) && isset($z['entfernt'])) {
+                    $zuViel--;
+                    continue;
+                }
+                $behalten[] = $z;
+            }
+            $liste = $behalten;
+        }
         if (count($liste) > 10) {
             $liste = array_slice($liste, -10);
         }
@@ -1198,6 +1221,7 @@ class BasketItemListener
                     . ' | Preis(brutto)=' . (float) $preis
                     . ' | StueckProPack=' . ((int) $stueckProPack > 0 ? (int) $stueckProPack : '(unbekannt)')
                     . ' | Session-Zettel=' . count($liste)
+                    . ' | basketItemId=' . (int) $eintrag['basketItemId']
                     . (isset($eintrag['eingabe']['laenge'])
                         ? ' | Eingabe Kunde=' . $eintrag['eingabe']['breite'] . 'x' . $eintrag['eingabe']['laenge']
                         : '')

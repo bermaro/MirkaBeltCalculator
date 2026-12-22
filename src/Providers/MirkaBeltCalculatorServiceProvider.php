@@ -6,6 +6,7 @@ use Plenty\Plugin\ServiceProvider;
 use Plenty\Plugin\Log\Loggable;
 use Plenty\Plugin\Events\Dispatcher;
 use Plenty\Modules\Basket\Events\BasketItem\AfterBasketItemAdd;
+use Plenty\Modules\Basket\Events\BasketItem\AfterBasketItemRemove;
 use Plenty\Modules\Order\Events\OrderCreated;
 use Plenty\Modules\Webshop\Events\AfterBasketItemToOrderItem;
 
@@ -70,6 +71,13 @@ class MirkaBeltCalculatorServiceProvider extends ServiceProvider
         $eventDispatcher->listen(
             AfterBasketItemAdd::class,
             'MirkaBeltCalculator\\Listeners\\BasketItemListener@handle'
+        );
+
+        // 1b) NEU v1.6.10: Zettel markieren, wenn der Kunde ein Band wieder
+        //     aus dem Warenkorb nimmt (Anlass: Auftrag 332849).
+        $eventDispatcher->listen(
+            AfterBasketItemRemove::class,
+            'MirkaBeltCalculator\\Listeners\\BasketItemRemoveListener@handle'
         );
 
         // 2) NEU v1.4.0: Positionsnamen umschreiben, wenn ein Auftrag

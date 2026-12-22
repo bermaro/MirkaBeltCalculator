@@ -9,7 +9,15 @@ use Plenty\Plugin\Log\Loggable;
 use MirkaBeltCalculator\Configs\PluginConfig;
 
 /**
- * OrderRenameListener (v1.6.9)
+ * OrderRenameListener (v1.6.10)
+ *
+ * NEU v1.6.10 (22.12.2026): ENTFERNTE BAENDER WERDEN AUSSORTIERT
+ *   Anlass: Auftrag 332849. Zwei gleich teure Baender (P120 und P220)
+ *   kamen fuer eine Position in Frage, obwohl der Kunde nur eines davon
+ *   bestellt hat. Zettel, deren Band aus dem Warenkorb genommen wurde,
+ *   tragen jetzt die Markierung "entfernt" (BasketItemRemoveListener) und
+ *   werden in Schritt 3 uebergangen - aber nur, wenn danach noch genug
+ *   Zettel fuer alle Positionen uebrig sind. Sonst gilt die bisherige Regel.
  *
  * NEU v1.6.9 (27.10.2026): Positionsname mit " | " vor jedem Zeilenumbruch
  *   (lesbar auch dort, wo Plenty/Mail den Umbruch verschluckt).
@@ -1365,6 +1373,7 @@ class OrderRenameListener
                         'preis'         => $zPreis,
                         'stueckProPack' => $zSpp,
                         'indizes'       => [],
+                        'aktiv'         => 0,   // NEU v1.6.10: nicht entfernte Zettel
                         'gesperrt'      => false,
                     ];
                 } else {
@@ -1387,6 +1396,10 @@ class OrderRenameListener
                     }
                 }
                 $baender[$nummer]['indizes'][] = $i;
+                // NEU v1.6.10: zaehlen, wie viele Zettel noch im Korb lagen.
+                if (!isset($zettel['entfernt'])) {
+                    $baender[$nummer]['aktiv']++;
+                }
             }
 
             if ($ohneNummer > 0) {
@@ -1465,6 +1478,30 @@ class OrderRenameListener
                 }
                 sort($kandidaten);
                 sort($gruppenIds);
+
+                // NEU v1.6.10: Baender aussortieren, die der Kunde wieder aus
+                // dem Warenkorb genommen hat. Nur wenn danach noch genug
+                // Zettel fuer alle Positionen da sind - sonst bleibt es bei
+                // allen Kandidaten (nie schlechter als v1.6.9).
+                $nochImKorb  = [];
+                $aussortiert = [];
+                $anzahlAktiv = 0;
+                foreach ($kandidaten as $nr) {
+                    if ($baender[$nr]['aktiv'] > 0) {
+                        $nochImKorb[] = $nr;
+                        $anzahlAktiv += $baender[$nr]['aktiv'];
+                    } else {
+                        $aussortiert[] = $nr;
+                    }
+                }
+                if (count($nochImKorb) < count($kandidaten)
+                    && $anzahlAktiv >= count($gruppenIds)) {
+                    $this->wichtig('[MIRKA-ZUORDNUNG] Positionen=' . implode(',', $gruppenIds)
+                        . ' | aus dem Warenkorb entfernte Baender aussortiert: '
+                        . implode(',', $aussortiert)
+                        . ' | uebrig: ' . implode(',', $nochImKorb));
+                    $kandidaten = $nochImKorb;
+                }
 
                 $anzahlPos   = count($gruppenIds);
                 $anzahlBand  = count($kandidaten);
@@ -1680,7 +1717,8 @@ class OrderRenameListener
             . ', Laenge=' . $this->holeWert($w, $config->getPropertyIdLaenge())
             . ', Preis(brutto)=' . (isset($band['preis']) && $band['preis'] !== null ? $band['preis'] : '?')
             . ', StueckProPack=' . (isset($band['stueckProPack']) ? (int) $band['stueckProPack'] : 0)
-            . ', Zettel=' . (isset($band['indizes']) ? count($band['indizes']) : 0);
+            . ', Zettel=' . (isset($band['indizes']) ? count($band['indizes']) : 0)
+            . ', davon noch im Warenkorb=' . (isset($band['aktiv']) ? (int) $band['aktiv'] : 0);
     }
 
     /**
