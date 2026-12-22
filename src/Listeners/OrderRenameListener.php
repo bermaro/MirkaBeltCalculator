@@ -7,9 +7,17 @@ use Plenty\Modules\Order\Contracts\OrderRepositoryContract;
 use Plenty\Modules\Frontend\Session\Storage\Contracts\FrontendSessionStorageFactoryContract;
 use Plenty\Plugin\Log\Loggable;
 use MirkaBeltCalculator\Configs\PluginConfig;
+use MirkaBeltCalculator\Services\WarenkorbLeser;
 
 /**
- * OrderRenameListener (v1.6.10)
+ * OrderRenameListener (v1.6.11)
+ *
+ * NEU v1.6.11 (22.12.2026): BANDDATEN DIREKT AUS DEM WARENKORB
+ *   Vor dem Sitzungs-Zettel wird jetzt der Warenkorb selbst gelesen
+ *   (WarenkorbLeser). Dort stehen genau die Baender, die bestellt wurden -
+ *   entfernte Baender sind nicht mehr dabei, und die Daten haengen nicht am
+ *   Zettel. Der Zettel bleibt als Rueckfall unveraendert erhalten.
+ *   Details: Methode uebernehmeWerteAusWarenkorb().
  *
  * NEU v1.6.10 (22.12.2026): ENTFERNTE BAENDER WERDEN AUSSORTIERT
  *   Anlass: Auftrag 332849. Zwei gleich teure Baender (P120 und P220)
@@ -582,6 +590,10 @@ class OrderRenameListener
             // eine bereits vollstaendige Position ihren Zettel verbraucht und
             // er nicht faelschlich bei einer anderen Position landet.
             // -----------------------------------------------------------
+            // NEU v1.6.11: Davor den Warenkorb selbst fragen. Nur was danach
+            // noch leer ist, fuellt der Zettel. Der Zettel laeuft trotzdem
+            // immer mit: er kennt die Verpackungseinheit und wird aufgeraeumt.
+            $this->uebernehmeWerteAusWarenkorb($config, $hauptPositionen, $werte);
             $this->uebernehmeZettelWerteRueckfall($config, $hauptPositionen, $werte);
 
             // Bilanz nach ALLEN Quellen (direkt + Rueckfall).
@@ -1333,6 +1345,17 @@ class OrderRenameListener
                 . (string) $ablage->getValue('mirkaSitzungsMarke') . '"');
 
             if (!is_array($liste) || count($liste) === 0) {
+                // NEU v1.6.11: Kein Problem, wenn der Warenkorb schon alle
+                // Werte geliefert hat.
+                $alleDa = true;
+                foreach ($hauptPositionen as $hId => $egal) {
+                    if (!$this->hatAlleSechsWerte($config, isset($werte[$hId]) ? $werte[$hId] : [])) {
+                        $alleDa = false;
+                    }
+                }
+                if ($alleDa) {
+                    return;
+                }
                 $this->wichtig('[MIRKA-PROBLEM] Kein Zettel in der Sitzung - der '
                     . 'Rueckfall kann nichts liefern. Der Zettel wird beim '
                     . 'In-den-Warenkorb-Legen geschrieben; ist er beim '
@@ -1598,6 +1621,194 @@ class OrderRenameListener
             $this->wichtig('[MIRKA-PROBLEM] Zettel-Rueckfall fehlgeschlagen: '
                 . $fehler->getMessage());
         }
+    }
+
+    /**
+     * NEU v1.6.11: BANDDATEN DIREKT AUS DEM WARENKORB (fuehrend vor dem Zettel).
+     *
+     * Anlass: Auftrag 332849. Der Zettel kannte drei Baender, bestellt waren
+     * zwei. Im Warenkorb standen zu diesem Zeitpunkt genau die zwei richtigen
+     * (Beleg: Mollie-Log desselben Auftrags).
+     *
+     * Regeln (es wird nichts geraten):
+     *   - Nur wenn ALLE Band-Positionen noch ohne Werte sind.
+     *   - Der Warenkorb muss genau so viele Baender enthalten wie der Auftrag
+     *     Positionen, und jedes Band muss 6/6 Werte haben.
+     *   - Position und Band muessen in PREIS UND MENGE uebereinstimmen.
+     *   - Passen mehrere Baender gleich gut (gleicher Preis UND gleiche
+     *     Menge), bekommt jede Position genau eines davon. Die Positionen
+     *     sind dann kaufmaennisch gleichwertig - bestellt wird jedes Band
+     *     genau einmal in der richtigen Menge.
+     *   - Der Warenkorb sagt, WELCHES Band bestellt wurde. Gibt es dazu den
+     *     passenden Zettel, kommen die Werte aus dem Zettel: dort stehen
+     *     Mirka-Nr. und Masse aus der Mirka-Antwort (v1.6.9, z. B. Laenge
+     *     7198 -> 7200). Ohne Zettel gelten die Werte aus dem Warenkorb.
+     *   - Geht eine Gruppe nicht auf, wird aus dem Warenkorb GAR NICHTS
+     *     uebernommen und der bisherige Zettel-Weg entscheidet.
+     *
+     * @param PluginConfig $config
+     * @param array        $hauptPositionen  hauptId => Position
+     * @param array        $werte            (per Referenz) hauptId => [propId => Wert]
+     */
+    private function uebernehmeWerteAusWarenkorb($config, $hauptPositionen, &$werte)
+    {
+        try {
+            if (count($hauptPositionen) === 0) {
+                return;
+            }
+            foreach ($hauptPositionen as $hId => $egal) {
+                if ($this->zaehleDirekteWerte($config, isset($werte[$hId]) ? $werte[$hId] : []) > 0) {
+                    $this->diag('[DIAG][Rename] Warenkorb-Weg nicht noetig: Position '
+                        . (int) $hId . ' hat schon eigene Werte.');
+                    return;
+                }
+            }
+
+            /** @var WarenkorbLeser $leser */
+            $leser   = pluginApp(WarenkorbLeser::class);
+            $baender = $leser->leseBaender($config);
+
+            // Immer protokollieren: Das ist zugleich der Beleg, was der Kunde
+            // beim Bestellen wirklich im Warenkorb hatte.
+            $this->wichtig('[MIRKA-KORB] Beim Auftrag-Anlegen (keine Fehlermeldung) | '
+                . $leser->beschreibe($config, $baender));
+
+            if (count($baender) !== count($hauptPositionen)) {
+                $this->wichtig('[MIRKA-KORB] Anzahl passt nicht (Auftrag='
+                    . count($hauptPositionen) . ', Warenkorb=' . count($baender)
+                    . ') - der Sitzungs-Zettel entscheidet.');
+                return;
+            }
+
+            // Baender und Positionen nach "Preis|Menge" gruppieren.
+            $bandGruppen = [];
+            foreach ($baender as $band) {
+                if (!$this->hatAlleSechsWerte($config, $band['werte'])) {
+                    $this->wichtig('[MIRKA-KORB] Band basketItemId=' . $band['basketItemId']
+                        . ' ist im Warenkorb nicht vollstaendig lesbar - der '
+                        . 'Sitzungs-Zettel entscheidet.');
+                    return;
+                }
+                $bandGruppen[$this->korbSchluessel($band['preis'], $band['menge'])][] = $band;
+            }
+
+            $posGruppen = [];
+            $hauptIds   = array_keys($hauptPositionen);
+            sort($hauptIds);
+            foreach ($hauptIds as $hId) {
+                $preis = $this->leseBruttoEinzelpreis($hauptPositionen[$hId]);
+                $menge = (float) $hauptPositionen[$hId]->quantity;
+                if ($preis === null || $menge <= 0) {
+                    $this->wichtig('[MIRKA-KORB] Preis oder Menge der Position ' . (int) $hId
+                        . ' nicht lesbar - der Sitzungs-Zettel entscheidet.');
+                    return;
+                }
+                $posGruppen[$this->korbSchluessel($preis, $menge)][] = $hId;
+            }
+
+            // Erst ALLE Gruppen pruefen, dann erst etwas uebernehmen.
+            foreach ($posGruppen as $schluessel => $ids) {
+                $n = isset($bandGruppen[$schluessel]) ? count($bandGruppen[$schluessel]) : 0;
+                if ($n !== count($ids)) {
+                    $this->wichtig('[MIRKA-KORB] Preis|Menge ' . $schluessel . ' passt nicht (Auftrag='
+                        . count($ids) . ', Warenkorb=' . $n . ') - der Sitzungs-Zettel entscheidet.');
+                    return;
+                }
+            }
+
+            $mirkaId = (int) $config->getPropertyIdMirkaCode();
+            $zettel  = $this->leseZettelListe();
+            foreach ($posGruppen as $schluessel => $ids) {
+                foreach ($ids as $k => $hId) {
+                    $band    = $bandGruppen[$schluessel][$k];
+                    $genauer = $this->zettelZumKorbBand($config, $band, $zettel);
+                    if (count($genauer) > 0) {
+                        $band['werte'] = $genauer;
+                    } else {
+                        $this->wichtig('[MIRKA-KORB] Position ' . (int) $hId
+                            . ': kein Zettel zu basketItemId=' . $band['basketItemId']
+                            . ' - Masse und Mirka-Nr. stammen aus der Kundeneingabe im Warenkorb.');
+                    }
+                    $this->ergaenzeAusBand($config, $hId,
+                        $this->holeWert($band['werte'], $mirkaId), $band, $werte,
+                        'direkt aus dem Warenkorb (basketItemId=' . $band['basketItemId']
+                        . ', Preis und Menge stimmen ueberein)');
+                }
+            }
+        } catch (\Throwable $fehler) {
+            // Darf den Auftrag NIEMALS stoeren - danach kommt der Zettel-Weg.
+            $this->wichtig('[MIRKA-PROBLEM] Warenkorb-Weg fehlgeschlagen, der '
+                . 'Sitzungs-Zettel entscheidet: ' . $fehler->getMessage());
+        }
+    }
+
+    /** NEU v1.6.11: Sitzungs-Zettel als Liste (leer, wenn keine da sind). */
+    private function leseZettelListe()
+    {
+        try {
+            /** @var FrontendSessionStorageFactoryContract $sessionFactory */
+            $sessionFactory = pluginApp(FrontendSessionStorageFactoryContract::class);
+            $roh   = (string) $sessionFactory->getPlugin()->getValue('mirkaKonfigListe');
+            $liste = ($roh !== '') ? json_decode($roh, true) : [];
+            return is_array($liste) ? $liste : [];
+        } catch (\Throwable $egal) {
+            return [];
+        }
+    }
+
+    /**
+     * NEU v1.6.11: Sucht zu einem Band aus dem Warenkorb den Zettel mit den
+     * von Mirka bestaetigten Werten. Liefert dessen Werte oder [].
+     *
+     * Der Zettel muss in Qualitaet, Koernung, Verbindung und der
+     * urspruenglichen Kundeneingabe (Breite, Laenge) uebereinstimmen. Die
+     * Warenkorb-Nummer allein genuegt nicht, denn sie kann sich beim Login
+     * aendern - und nur die Werte beweisen, dass es dasselbe Band ist.
+     */
+    private function zettelZumKorbBand($config, $band, $zettelListe)
+    {
+        $idB = (int) $config->getPropertyIdBreite();
+        $idL = (int) $config->getPropertyIdLaenge();
+        $gleich = [
+            (int) $config->getPropertyIdSchleifmittel(),
+            (int) $config->getPropertyIdKoernung(),
+            (int) $config->getPropertyIdVerbindung(),
+        ];
+        $treffer = [];
+        foreach ($zettelListe as $zettel) {
+            if (!is_array($zettel) || !isset($zettel['werte']) || !is_array($zettel['werte'])) {
+                continue;
+            }
+            $zw = $zettel['werte'];
+            if (!$this->hatAlleSechsWerte($config, $zw)) {
+                continue;
+            }
+            $passt = true;
+            foreach ($gleich as $pid) {
+                if ($this->holeWert($zw, $pid) !== $this->holeWert($band['werte'], $pid)) {
+                    $passt = false;
+                }
+            }
+            $eingabeB = isset($zettel['eingabe']['breite'])
+                ? trim((string) $zettel['eingabe']['breite']) : $this->holeWert($zw, $idB);
+            $eingabeL = isset($zettel['eingabe']['laenge'])
+                ? trim((string) $zettel['eingabe']['laenge']) : $this->holeWert($zw, $idL);
+            if ($eingabeB !== $this->holeWert($band['werte'], $idB)
+                || $eingabeL !== $this->holeWert($band['werte'], $idL)) {
+                $passt = false;
+            }
+            if ($passt) {
+                $treffer = $zw; // der juengste passende Zettel gilt
+            }
+        }
+        return $treffer;
+    }
+
+    /** NEU v1.6.11: Vergleichsschluessel aus Bruttopreis (Cent genau) und Menge. */
+    private function korbSchluessel($preis, $menge)
+    {
+        return number_format((float) $preis, 2, '.', '') . '|'
+            . number_format((float) $menge, 2, '.', '');
     }
 
     /**

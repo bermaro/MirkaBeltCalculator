@@ -6,6 +6,7 @@ use Plenty\Modules\Basket\Events\BasketItem\AfterBasketItemRemove;
 use Plenty\Modules\Frontend\Session\Storage\Contracts\FrontendSessionStorageFactoryContract;
 use Plenty\Plugin\Log\Loggable;
 use MirkaBeltCalculator\Configs\PluginConfig;
+use MirkaBeltCalculator\Services\WarenkorbLeser;
 
 /**
  * BasketItemRemoveListener (NEU v1.6.10, 22.12.2026)
@@ -56,6 +57,11 @@ class BasketItemRemoveListener
                 return;
             }
 
+            // NEU v1.6.11: Festhalten, was danach noch im Warenkorb liegt.
+            if ($variationId > 0) {
+                $this->protokolliereKorb($config);
+            }
+
             /** @var FrontendSessionStorageFactoryContract $sessionFactory */
             $sessionFactory = pluginApp(FrontendSessionStorageFactoryContract::class);
             $ablage = $sessionFactory->getPlugin();
@@ -102,6 +108,26 @@ class BasketItemRemoveListener
             $this->getLogger(self::LOG_KENNUNG)->error(
                 '[MIRKA-PROBLEM] BasketItemRemoveListener Exception: ' . $t->getMessage(),
                 ['message' => $t->getMessage(), 'file' => $t->getFile(), 'line' => $t->getLine()]
+            );
+        }
+    }
+
+    /**
+     * NEU v1.6.11: Schreibt den Inhalt des Warenkorbs (nur Baender) ins Log.
+     * Rein lesend, eigenes try/catch.
+     */
+    private function protokolliereKorb(PluginConfig $config)
+    {
+        try {
+            /** @var WarenkorbLeser $leser */
+            $leser = pluginApp(WarenkorbLeser::class);
+            $this->getLogger(self::LOG_KENNUNG)->error(
+                '[MIRKA-KORB] Nach dem Entfernen (keine Fehlermeldung) | '
+                . $leser->beschreibe($config, $leser->leseBaender($config))
+            );
+        } catch (\Throwable $t) {
+            $this->getLogger(self::LOG_KENNUNG)->error(
+                '[MIRKA-PROBLEM] Warenkorb nicht lesbar: ' . $t->getMessage()
             );
         }
     }

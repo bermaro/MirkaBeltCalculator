@@ -8,10 +8,13 @@ use Plenty\Modules\Frontend\Session\Storage\Contracts\FrontendSessionStorageFact
 use Plenty\Plugin\Log\Loggable;
 use MirkaBeltCalculator\Configs\PluginConfig;
 use MirkaBeltCalculator\Services\PriceCalculationService;
+use MirkaBeltCalculator\Services\WarenkorbLeser;
 
 /**
- * BasketItemListener (v1.6.10)
+ * BasketItemListener (v1.6.11)
  *
+ * v1.6.11 (22.12.2026): Nach dem Zulegen wird der Warenkorb mit allen
+ *   Baendern und Werten ins Log geschrieben ([MIRKA-KORB]). Rein lesend.
  * v1.6.10 (22.12.2026): Der Sitzungs-Zettel merkt sich zusaetzlich die
  *   Warenkorb-Positionsnummer (basketItemId). Damit kann der neue
  *   BasketItemRemoveListener den Zettel markieren, wenn der Kunde das Band
@@ -356,7 +359,7 @@ class BasketItemListener
             // Webhook-404 hat mehrfach alten Code laufen lassen). KEIN Fehler.
             $this->getLogger(self::LOG_KENNUNG)->info(
                 'MirkaBeltCalculator::mirka.build',
-                ['text' => '[MIRKA-BUILD] Version 1.6.10 | Entfernte Baender werden markiert + Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
+                ['text' => '[MIRKA-BUILD] Version 1.6.11 | Banddaten direkt aus dem Warenkorb + Entfernte Baender werden markiert + Mirka-Masse aus Mirka-Antwort + WARENKORB-Log dauerhaft + Zuordnung ueber Mirka-Nr. + Rettungsdaten + EK sofort (Tab 9) + Verpackungseinheit + Warenkorb-Schutz'
                 . ' - dies ist KEINE Fehlermeldung.']
             );
 
@@ -494,6 +497,9 @@ class BasketItemListener
                     ['message' => $egal->getMessage()]
                 );
             }
+
+            // NEU v1.6.11: Festhalten, was jetzt im Warenkorb liegt.
+            $this->protokolliereKorb($config);
 
             // ---------------------------------------------------------
             // NEU v1.5.25: BASKET-PERSISTENZ ALS KONTROLLIERTE MESSUNG.
@@ -1053,6 +1059,26 @@ class BasketItemListener
     }
 
 
+
+    /**
+     * NEU v1.6.11: Schreibt den Inhalt des Warenkorbs (nur Baender) ins Log.
+     * Rein lesend, eigenes try/catch - stoert den Kauf nie.
+     */
+    private function protokolliereKorb(PluginConfig $config)
+    {
+        try {
+            /** @var WarenkorbLeser $leser */
+            $leser = pluginApp(WarenkorbLeser::class);
+            $this->getLogger(self::LOG_KENNUNG)->error(
+                '[MIRKA-KORB] Nach dem Zulegen (keine Fehlermeldung) | '
+                . $leser->beschreibe($config, $leser->leseBaender($config))
+            );
+        } catch (\Throwable $t) {
+            $this->getLogger(self::LOG_KENNUNG)->error(
+                '[MIRKA-PROBLEM] Warenkorb nicht lesbar: ' . $t->getMessage()
+            );
+        }
+    }
 
     /**
      * NEU v1.3.0: Legt die sechs Kundenwerte als "Zettel" in der
